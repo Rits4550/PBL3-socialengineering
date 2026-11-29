@@ -86,6 +86,7 @@ with tabs[1]:
             client = GmailClient(credentials)
             client.authenticate()
             st.session_state.gmail_client = client
+            st.session_state.oauth_credentials_path = credentials
             st.success("Gmail authorization completed.")
         except Exception as exc:
             st.error(f"Gmail connection failed: {exc}")
@@ -120,7 +121,8 @@ with tabs[2]:
     st.markdown("#### Analyze a message from Gmail")
     if st.button("Load latest 30 Gmail messages"):
         try:
-            client = st.session_state.get("gmail_client") or GmailClient("credentials.json")
+            credentials_path = st.session_state.get("oauth_credentials_path", "credentials.json")
+            client = st.session_state.get("gmail_client") or GmailClient(credentials_path)
             client.authenticate()
             st.session_state.gmail_client = client
             st.session_state.gmail_messages = client.fetch_recent_messages(30)
