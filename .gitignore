@@ -1,14 +1,17 @@
-# Virtual environment
 .venv/
-# Dataset files
-data/
-# Environment variables
-.env
-#python cache
+venv/
 __pycache__/
-*.pyc
-# Trained model files
+*.py[cod]
+data/
+*.csv
 *.joblib
 *.pkl
-# Generated demo outputs
 demo_examples/
+model_comparison_results.csv
+.env
+credentials.json
+token.json
+.secrets/
+.DS_Store
+.vscode/
+.idea/
