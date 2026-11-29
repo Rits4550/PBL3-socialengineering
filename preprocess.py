@@ -9,6 +9,7 @@ from sklearn.metrics import (
     f1_score,
     confusion_matrix
 )
+import joblib
 
 file_path = "data/meajor/meajor_cleaned_preprocessed.csv"
 
@@ -76,6 +77,10 @@ model = LogisticRegression(
     random_state=42
 )
 model.fit(X_train_tfidf, y_train)
+joblib.dump(model, "model.joblib")
+joblib.dump(vectorizer, "vectorizer.joblib")
+
+print("\nModel and vectorizer saved.")
 y_pred = model.predict(X_test_tfidf)
 
 print("\nMODEL EVALUATION")

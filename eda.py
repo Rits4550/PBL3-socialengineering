@@ -1,9 +1,9 @@
 import pandas as pd
 df= pd.read_csv("data/meajor/meajor_cleaned_preprocessed.csv")
-'''print (df.shape)
+print (df.shape)
 print("Missing values")
 print(df.isnull().sum())
-
+'''
 print("\nLABEL COUNTS")
 print(df["label"].value_counts(dropna=False))
 
@@ -23,7 +23,7 @@ print(subject_length.describe())
 body_length = df["body"].fillna("").astype(str).str.len()
 
 print("\nBODY LENGTH")
-print(body_length.describe())'''
+print(body_length.describe())
 
 symbol_count = (
     df["subject"].fillna("").astype(str).str.count("<|SIMBOL|>")
@@ -96,4 +96,40 @@ print(
     df.assign(marker_present=symbol_present)
       .groupby("source")["marker_present"]
       .agg(["count", "sum", "mean"])
+)
+
+print("\nURL ANALYSIS")
+print(df.groupby("label")[[
+    "url_count",
+    "url_length_max",
+    "url_length_avg",
+    "url_subdom_max",
+    "url_subdom_avg"
+]].mean())
+
+print("\nATTACHMENT ANALYSIS")
+
+print(
+    df.groupby("label")[[
+        "attachment_count",
+        "has_attachments"
+    ]].mean()
+)
+print("\nLANGUAGE ANALYSIS")
+print(df["language"].value_counts(dropna=False))
+
+print("\nLANGUAGE BY LABEL")
+
+print(
+    pd.crosstab(
+        df["language"],
+        df["label"],
+        normalize="columns"
+    ).sort_values(1, ascending=False).head(15)
+)
+'''
+print("\nSOURCE AND LABEL DISTRIBUTION")
+
+print(
+    df.groupby(["source", "label"]).size().unstack(fill_value=0)
 )
