@@ -1,8 +1,13 @@
 from email.utils import parseaddr
 
 URGENT=["urgent","immediately","within 24 hours","account suspended","final warning","act now"]
-SENSITIVE=["password","one-time password","otp","verification code","bank details","login credentials"]
-PAYMENT=["payment","wire transfer","gift card","bank transfer","pay now","processing fee"]
+SENSITIVE_REQUESTS=[
+ "enter your password","provide your password","share your password","confirm your password",
+ "send us your otp","share your otp","enter the otp","provide the otp","enter the verification code",
+ "share the verification code","provide the verification code","send your login credentials",
+ "enter your login credentials","provide your bank details"
+]
+PAYMENT_REQUESTS=["pay now","wire transfer","gift card","bank transfer","processing fee","send payment","payment required","update your billing details"]
 TOPIC_HINTS={
  "Shopping and delivery":["order","purchase","shipment","delivery","tracking","package","refund"],
  "Banking and payments":["bank","payment","invoice","transaction","billing","debit","credit"],
@@ -33,10 +38,10 @@ def analyze_email(subject,body,sender,profile,ml_probability,authentication_resu
     else:
         reasons.append(f"Sender appeared in learned history ({known[sender].get('email_count',1)} messages); familiarity does not prove authenticity.")
 
-    mentioned=[o for o in profile.get("organizations",[]) if o.get("organization","").lower() in text]
+    mentioned=[o for o in profile.get("organizations",[]) if o.get("organization","").lower() in text and len(o.get("organization",""))>=4]
     if mentioned and domain and known_domains and domain not in known_domains:
         context+=18
-        reasons.append("Message mentions a learned organization but sender domain differs from the learned domains. Verify independently.")
+        reasons.append("Message mentions a learned organization but the sender domain differs from learned domains. Verify independently.")
 
     topic_matches=[topic for topic,words in TOPIC_HINTS.items() if any(w in text for w in words)]
     learned_topics={x.get("topic","") for x in profile.get("communication_topics",[])}
@@ -44,28 +49,25 @@ def analyze_email(subject,body,sender,profile,ml_probability,authentication_resu
     if familiar_topics:
         reasons.append("Message topic matches learned communication patterns: "+", ".join(familiar_topics)+".")
     elif topic_matches:
-        reasons.append("Message concerns a topic not prominent in the learned communication history: "+", ".join(topic_matches)+"; this alone does not make it malicious.")
+        reasons.append("Message concerns a topic not prominent in learned communication history: "+", ".join(topic_matches)+"; this alone does not make it malicious.")
 
-    active=[]
     for activity,phrases in ACTIVITY_HINTS.items():
         if any(p in text for p in phrases):
-            active.append(activity)
-    recent={x.get("activity"):x for x in profile.get("recent_activities",[]) if x.get("fresh")}
-    for activity in active:
-        if activity in recent:
-            reasons.append(f"Email content is consistent with a recent activity signal: {activity}. This contextual match does not establish sender authenticity.")
-        else:
-            reasons.append(f"Email refers to {activity.lower()}, but no fresh matching activity was learned from the mailbox.")
+            recent={x.get("activity"):x for x in profile.get("recent_activities",[]) if x.get("fresh")}
+            if activity in recent:
+                reasons.append(f"Email content is consistent with a recent activity signal: {activity}. This contextual match does not establish sender authenticity.")
+            else:
+                reasons.append(f"Email refers to {activity.lower()}, but no fresh matching activity was learned from the mailbox.")
 
     if any(t in text for t in URGENT):
         context+=12
         reasons.append("Message uses urgency or pressure language.")
-    if any(t in text for t in SENSITIVE):
+    if any(t in text for t in SENSITIVE_REQUESTS):
         context+=25
-        reasons.append("Message appears to request credentials, an OTP or sensitive information.")
-    if any(t in text for t in PAYMENT):
+        reasons.append("Message appears to ask the recipient to disclose or enter sensitive credentials or codes.")
+    if any(t in text for t in PAYMENT_REQUESTS):
         context+=12
-        reasons.append("Message contains a payment-related request; verify through an official channel.")
+        reasons.append("Message appears to request a payment or billing action; verify through an official channel.")
     auth=authentication_results.lower()
     if any(x in auth for x in ["spf=fail","dkim=fail","dmarc=fail"]):
         context+=25
@@ -74,7 +76,7 @@ def analyze_email(subject,body,sender,profile,ml_probability,authentication_resu
     context=min(100,context)
     ml=max(0,min(100,float(ml_probability)*100))
     combined=.8*ml+.2*context
-    if any(t in text for t in SENSITIVE):
+    if any(t in text for t in SENSITIVE_REQUESTS):
         combined=max(combined,70)
     if combined>=70:
         level="HIGH"
