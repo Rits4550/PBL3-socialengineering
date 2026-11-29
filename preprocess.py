@@ -1,9 +1,4 @@
-"""Train and evaluate the email phishing classifier.
-
-Uses an untouched source-held-out test set when the MAEJOR CSV contains the
-expected TREC source column; otherwise uses stratified train/validation/test
-splits. All text vectorization is fitted on training data only.
-"""
+"""Train and compare four binary phishing text classifiers."""
 import json
 import time
 from pathlib import Path
@@ -12,33 +7,36 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.pipeline import FeatureUnion
-from sklearn.linear_model import LogisticRegression, SGDClassifier
-from sklearn.naive_bayes import ComplementNB
+from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import train_test_split
+from sklearn.naive_bayes import ComplementNB
+from sklearn.svm import LinearSVC
 from sklearn.metrics import (
     accuracy_score, average_precision_score, classification_report,
     confusion_matrix, f1_score, precision_recall_curve, precision_score,
     recall_score, roc_auc_score,
 )
+from xgboost import XGBClassifier
 
 ROOT = Path(__file__).resolve().parent
 DATA_PATH = ROOT / "data" / "meajor" / "meajor_cleaned_preprocessed.csv"
 MODEL_PATH = ROOT / "model.joblib"
 VECTORIZER_PATH = ROOT / "vectorizer.joblib"
 METADATA_PATH = ROOT / "model_metadata.json"
+RESULTS_PATH = ROOT / "model_comparison_results.csv"
 RANDOM_STATE = 42
 
 
 def normalize_labels(labels):
-    """Normalize common binary email labels; class 1 always means phishing."""
+    """Class 0 = legitimate; class 1 = phishing. Unknown labels stop training."""
     aliases = {
         "0": 0, "legitimate": 0, "ham": 0, "benign": 0, "safe": 0, "normal": 0,
         "1": 1, "phishing": 1, "phish": 1, "spam": 1, "malicious": 1, "fraud": 1,
     }
-    normalized = []
-    unknown = set()
+    normalized, unknown = [], set()
     for value in labels:
         if pd.isna(value):
             normalized.append(np.nan)
@@ -46,21 +44,21 @@ def normalize_labels(labels):
         key = str(value).strip().lower()
         if key in aliases:
             normalized.append(aliases[key])
-        else:
-            try:
-                number = int(float(key))
-                if number in (0, 1):
-                    normalized.append(number)
-                else:
-                    unknown.add(str(value))
-                    normalized.append(np.nan)
-            except (TypeError, ValueError):
+            continue
+        try:
+            number = int(float(key))
+            if number in (0, 1):
+                normalized.append(number)
+            else:
                 unknown.add(str(value))
                 normalized.append(np.nan)
+        except (TypeError, ValueError):
+            unknown.add(str(value))
+            normalized.append(np.nan)
     if unknown:
         raise ValueError(
             "Unrecognized label values: " + ", ".join(sorted(unknown)) +
-            ". Update normalize_labels() after checking the dataset's label definition."
+            ". Check dataset label definitions and update normalize_labels(); do not guess."
         )
     return pd.Series(normalized, index=labels.index, dtype="int64")
 
@@ -69,7 +67,7 @@ def load_dataset(path=DATA_PATH):
     if not Path(path).exists():
         raise FileNotFoundError(
             f"Dataset not found: {path}\n"
-            "Place MAEJOR's cleaned CSV at data/meajor/meajor_cleaned_preprocessed.csv."
+            "Place the cleaned MAEJOR CSV at data/meajor/meajor_cleaned_preprocessed.csv."
         )
     df = pd.read_csv(path)
     required = {"label", "subject", "body"}
@@ -84,43 +82,34 @@ def load_dataset(path=DATA_PATH):
     df = df[df["text"].str.len() > 0].copy()
     counts = df["label"].value_counts()
     if set(counts.index) != {0, 1} or counts.min() < 5:
-        raise ValueError(
-            "Need at least 5 legitimate (0) and 5 phishing (1) emails. "
-            f"Found: {counts.to_dict()}"
-        )
+        raise ValueError(f"Need at least 5 examples per class; found {counts.to_dict()}")
     return df.reset_index(drop=True)
 
 
 def split_dataset(df):
-    """Prefer TREC5 source holdout; never fit on the held-out source."""
+    """Use TREC5 as external holdout if source labels support it; otherwise stratify."""
     if "source" in df.columns:
         source = df["source"].astype(str).str.lower().str.strip()
-        train_mask = source.isin(["trec6", "trec7"])
-        test_mask = source.eq("trec5")
+        train_mask, test_mask = source.isin(["trec6", "trec7"]), source.eq("trec5")
         if train_mask.sum() and test_mask.sum():
-            train_pool = df.loc[train_mask].copy()
-            test = df.loc[test_mask].copy()
-            if train_pool["label"].nunique() == 2 and test["label"].nunique() == 2:
-                train, validation = train_test_split(
-                    train_pool, test_size=0.2, random_state=RANDOM_STATE,
-                    stratify=train_pool["label"]
+            pool, test = df.loc[train_mask].copy(), df.loc[test_mask].copy()
+            if pool["label"].nunique() == 2 and test["label"].nunique() == 2:
+                train, val = train_test_split(
+                    pool, test_size=0.2, random_state=RANDOM_STATE, stratify=pool["label"]
                 )
-                print("Evaluation protocol: train on TREC6/TREC7; final test on untouched TREC5.")
-                return train.copy(), validation.copy(), test.copy(), "source_holdout_trec5"
-
-    train_validation, test = train_test_split(
-        df, test_size=0.20, random_state=RANDOM_STATE, stratify=df["label"]
+                print("Split: TREC6+TREC7 train/validation; untouched TREC5 test.")
+                return train.copy(), val.copy(), test.copy(), "source_holdout_trec5"
+    pool, test = train_test_split(
+        df, test_size=0.2, random_state=RANDOM_STATE, stratify=df["label"]
     )
-    train, validation = train_test_split(
-        train_validation, test_size=0.20, random_state=RANDOM_STATE,
-        stratify=train_validation["label"]
+    train, val = train_test_split(
+        pool, test_size=0.2, random_state=RANDOM_STATE, stratify=pool["label"]
     )
-    print("Evaluation protocol: stratified random train/validation/test split.")
-    return train.copy(), validation.copy(), test.copy(), "stratified_random"
+    print("Split: stratified random train/validation/test.")
+    return train.copy(), val.copy(), test.copy(), "stratified_random"
 
 
 def build_vectorizer():
-    """Combine word context with character patterns that help catch obfuscation."""
     return FeatureUnion([
         ("word_tfidf", TfidfVectorizer(
             analyzer="word", ngram_range=(1, 2), max_features=80000,
@@ -134,16 +123,25 @@ def build_vectorizer():
     ], n_jobs=1)
 
 
-def candidate_models():
+def candidate_models(y_train):
+    negatives = int((y_train == 0).sum())
+    positives = int((y_train == 1).sum())
     return {
-        "Logistic Regression (word + char TF-IDF)": LogisticRegression(
+        "Logistic Regression": LogisticRegression(
             C=2.0, max_iter=2000, class_weight="balanced",
             solver="liblinear", random_state=RANDOM_STATE
         ),
-        "Complement Naive Bayes (word + char TF-IDF)": ComplementNB(alpha=0.5),
-        "SGD Logistic (word + char TF-IDF)": SGDClassifier(
-            loss="log_loss", alpha=1e-5, max_iter=2000, tol=1e-4,
-            class_weight="balanced", random_state=RANDOM_STATE
+        "SVM Classifier (calibrated LinearSVC)": CalibratedClassifierCV(
+            estimator=LinearSVC(C=1.0, class_weight="balanced", random_state=RANDOM_STATE),
+            method="sigmoid", cv=3
+        ),
+        "Complement Naive Bayes": ComplementNB(alpha=0.5),
+        "XGBoost Classifier": XGBClassifier(
+            objective="binary:logistic", eval_metric="logloss",
+            n_estimators=350, max_depth=6, learning_rate=0.08,
+            subsample=0.9, colsample_bytree=0.8, min_child_weight=2,
+            reg_lambda=1.0, scale_pos_weight=negatives / max(positives, 1),
+            tree_method="hist", n_jobs=-1, random_state=RANDOM_STATE,
         ),
     }
 
@@ -156,113 +154,96 @@ def phishing_probabilities(model, matrix):
 
 
 def select_threshold(y_true, probabilities):
-    """Choose an F1-maximizing threshold on validation data only."""
     precision, recall, thresholds = precision_recall_curve(y_true, probabilities)
-    if len(thresholds) == 0:
+    if not len(thresholds):
         return 0.5
     p, r = precision[:-1], recall[:-1]
     f1 = np.divide(2 * p * r, p + r, out=np.zeros_like(p), where=(p + r) > 0)
-    best = int(np.argmax(f1))
-    return float(np.clip(thresholds[best], 0.05, 0.95))
+    return float(np.clip(thresholds[int(np.argmax(f1))], 0.05, 0.95))
 
 
 def metric_pack(y_true, probabilities, threshold):
-    predictions = (probabilities >= threshold).astype(int)
+    predicted = (probabilities >= threshold).astype(int)
     return {
         "threshold": round(float(threshold), 4),
-        "accuracy": round(float(accuracy_score(y_true, predictions)), 4),
-        "precision_phishing": round(float(precision_score(y_true, predictions, zero_division=0)), 4),
-        "recall_phishing": round(float(recall_score(y_true, predictions, zero_division=0)), 4),
-        "f1_phishing": round(float(f1_score(y_true, predictions, zero_division=0)), 4),
+        "accuracy": round(float(accuracy_score(y_true, predicted)), 4),
+        "precision_phishing": round(float(precision_score(y_true, predicted, zero_division=0)), 4),
+        "recall_phishing": round(float(recall_score(y_true, predicted, zero_division=0)), 4),
+        "f1_phishing": round(float(f1_score(y_true, predicted, zero_division=0)), 4),
         "pr_auc": round(float(average_precision_score(y_true, probabilities)), 4),
         "roc_auc": round(float(roc_auc_score(y_true, probabilities)), 4),
-        "confusion_matrix": confusion_matrix(y_true, predictions, labels=[0, 1]).tolist(),
+        "confusion_matrix": confusion_matrix(y_true, predicted, labels=[0, 1]).tolist(),
     }
 
 
 def main():
     df = load_dataset()
     print(f"Dataset rows: {len(df)}")
-    print("Label distribution (0=legitimate, 1=phishing):")
-    print(df["label"].value_counts().sort_index().to_string())
-
+    print("Labels (0=legitimate, 1=phishing):\n" + df["label"].value_counts().sort_index().to_string())
     train_df, val_df, test_df, split_method = split_dataset(df)
     print(f"Train: {len(train_df)} | Validation: {len(val_df)} | Test: {len(test_df)}")
 
     vectorizer = build_vectorizer()
     x_train = vectorizer.fit_transform(train_df["text"])
     x_val = vectorizer.transform(val_df["text"])
-    x_test = vectorizer.transform(test_df["text"])
-    y_train, y_val, y_test = train_df["label"], val_df["label"], test_df["label"]
-    print(f"Feature matrix: train={x_train.shape}, validation={x_val.shape}, test={x_test.shape}")
+    y_train, y_val = train_df["label"], val_df["label"]
+    print(f"TF-IDF matrix: train={x_train.shape}, validation={x_val.shape}")
 
-    comparison = []
-    trained = {}
-    for name, estimator in candidate_models().items():
+    models = candidate_models(y_train)
+    comparison, fitted = [], {}
+    for name, estimator in models.items():
         print(f"\nTraining {name}...")
-        start = time.time()
+        started = time.time()
         model = clone(estimator)
         model.fit(x_train, y_train)
         val_prob = phishing_probabilities(model, x_val)
         threshold = select_threshold(y_val, val_prob)
         metrics = metric_pack(y_val, val_prob, threshold)
-        metrics.update({"model": name, "validation_seconds": round(time.time() - start, 2)})
+        metrics.update({"model": name, "validation_seconds": round(time.time() - started, 2)})
         comparison.append(metrics)
-        trained[name] = (model, threshold)
+        fitted[name] = (model, threshold)
         print(
-            f"Validation: F1={metrics['f1_phishing']:.4f}, "
-            f"precision={metrics['precision_phishing']:.4f}, "
-            f"recall={metrics['recall_phishing']:.4f}, "
-            f"PR-AUC={metrics['pr_auc']:.4f}, threshold={threshold:.3f}"
+            f"Validation: PR-AUC={metrics['pr_auc']:.4f} | F1={metrics['f1_phishing']:.4f} | "
+            f"Precision={metrics['precision_phishing']:.4f} | Recall={metrics['recall_phishing']:.4f} | "
+            f"threshold={threshold:.3f}"
         )
 
-    # PR-AUC chooses ranking quality; F1 breaks ties. Test data is not used for selection.
     comparison.sort(key=lambda row: (row["pr_auc"], row["f1_phishing"]), reverse=True)
     selected_name = comparison[0]["model"]
-    selected_threshold = trained[selected_name][1]
-    print(f"\nSelected model using validation PR-AUC: {selected_name}")
+    selected_threshold = fitted[selected_name][1]
+    print(f"\nSelected using validation PR-AUC: {selected_name}")
 
-    # Refit selected estimator on train + validation, retaining the validation-derived threshold.
     final_train = pd.concat([train_df, val_df], ignore_index=True)
     final_vectorizer = build_vectorizer()
     x_final = final_vectorizer.fit_transform(final_train["text"])
-    final_model = clone(candidate_models()[selected_name])
+    final_model = clone(models[selected_name])
     final_model.fit(x_final, final_train["label"])
-
-    x_test_final = final_vectorizer.transform(test_df["text"])
-    test_prob = phishing_probabilities(final_model, x_test_final)
-    test_metrics = metric_pack(y_test, test_prob, selected_threshold)
+    x_test = final_vectorizer.transform(test_df["text"])
+    test_prob = phishing_probabilities(final_model, x_test)
+    test_metrics = metric_pack(test_df["label"], test_prob, selected_threshold)
 
     print("\n========== FINAL HELD-OUT TEST RESULTS ==========")
     print(json.dumps(test_metrics, indent=2))
-    print("\nClassification report (0=legitimate, 1=phishing):")
     print(classification_report(
-        y_test, (test_prob >= selected_threshold).astype(int),
+        test_df["label"], (test_prob >= selected_threshold).astype(int),
         labels=[0, 1], target_names=["Legitimate", "Phishing"], zero_division=0
     ))
 
-    # Save only after training/evaluation completes successfully.
     joblib.dump(final_model, MODEL_PATH)
     joblib.dump(final_vectorizer, VECTORIZER_PATH)
     metadata = {
-        "model_name": selected_name,
-        "positive_class": 1,
-        "threshold": selected_threshold,
-        "split_method": split_method,
-        "selected_by": "validation PR-AUC, F1 tie-break",
-        "validation_model_comparison": comparison,
-        "held_out_test_metrics": test_metrics,
-        "dataset_rows": int(len(df)),
-        "train_rows": int(len(train_df)),
-        "validation_rows": int(len(val_df)),
-        "test_rows": int(len(test_df)),
-        "feature_method": "word TF-IDF (1,2) + character TF-IDF (3,5)",
+        "model_name": selected_name, "positive_class": 1,
+        "threshold": selected_threshold, "split_method": split_method,
+        "selected_by": "validation PR-AUC; phishing F1 tie-break",
+        "validation_model_comparison": comparison, "held_out_test_metrics": test_metrics,
+        "dataset_rows": int(len(df)), "train_rows": int(len(train_df)),
+        "validation_rows": int(len(val_df)), "test_rows": int(len(test_df)),
+        "feature_method": "word TF-IDF (1-2 grams) + character TF-IDF (3-5 grams)",
         "random_state": RANDOM_STATE,
     }
     METADATA_PATH.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-    pd.DataFrame(comparison).to_csv(ROOT / "model_comparison_results.csv", index=False)
-    print(f"\nSaved: {MODEL_PATH.name}, {VECTORIZER_PATH.name}, {METADATA_PATH.name}")
-    print("Reminder: report the held-out test metrics, not the validation metrics.")
+    pd.DataFrame(comparison).to_csv(RESULTS_PATH, index=False)
+    print(f"\nSaved {MODEL_PATH.name}, {VECTORIZER_PATH.name}, {METADATA_PATH.name}, {RESULTS_PATH.name}")
 
 
 if __name__ == "__main__":

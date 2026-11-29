@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import pandas as pd
 import streamlit as st
 from context_learning import learn_profile
@@ -6,9 +9,10 @@ from ml_detector import EmailMLDetector, ModelUnavailableError
 from risk_engine import analyze_email
 from storage import load_profile, save_profile, profile_summary
 
+ROOT = Path(__file__).resolve().parent
 st.set_page_config(page_title="ContextShield", page_icon="🛡️", layout="wide")
 st.title("🛡️ ContextShield")
-st.caption("Local-first context-aware phishing detection using authorized Gmail history")
+st.caption("Local-first, context-aware phishing detection for Gmail")
 
 if "profile" not in st.session_state:
     st.session_state.profile = load_profile()
@@ -17,6 +21,14 @@ if "last_analysis" not in st.session_state:
 
 profile = st.session_state.profile
 summary = profile_summary(profile)
+metadata_path = ROOT / "model_metadata.json"
+model_ready = (ROOT / "model.joblib").exists() and (ROOT / "vectorizer.joblib").exists()
+metadata = {}
+if metadata_path.exists():
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        metadata = {}
 
 with st.sidebar:
     st.header("Workspace")
@@ -24,6 +36,10 @@ with st.sidebar:
     st.write("Learning window: **90 days**")
     st.write("Provider: **Gmail**")
     st.write("Profile: data/user_context.json")
+    if model_ready:
+        st.success(f"ML model ready: {metadata.get('model_name', 'trained classifier')}")
+    else:
+        st.warning("ML model not trained yet.")
     if st.button("Reload profile"):
         st.session_state.profile = load_profile()
         st.rerun()
@@ -41,7 +57,24 @@ with tabs[0]:
         st.success("Learned profile available.")
     else:
         st.warning("No profile yet. Connect Gmail and run initial learning.")
-    st.markdown("**Workflow**\n1. Authorize read-only Gmail access.\n2. Scan messages from the last 90 days.\n3. Learn sender, organization, topic and activity patterns.\n4. Save derived context locally.\n5. Combine the profile with your existing phishing classifier.")
+    if model_ready:
+        st.success(f"Classifier ready: {metadata.get('model_name', 'trained model')}")
+        if metadata.get("held_out_test_metrics"):
+            metrics = metadata["held_out_test_metrics"]
+            st.caption(
+                f"Last held-out test — Precision: {metrics.get('precision_phishing', 'N/A')} | "
+                f"Recall: {metrics.get('recall_phishing', 'N/A')} | "
+                f"F1: {metrics.get('f1_phishing', 'N/A')} | PR-AUC: {metrics.get('pr_auc', 'N/A')}"
+            )
+    else:
+        st.warning("Train the ML classifier before analyzing emails. See Privacy & Setup.")
+    st.markdown(
+        "**Workflow**\n"
+        "1. Train and compare Logistic Regression, SVM, Naive Bayes and XGBoost.\n"
+        "2. Authorize read-only Gmail access.\n"
+        "3. Learn sender, organization, topic and activity patterns from the last 90 days.\n"
+        "4. Analyze fetched or pasted emails using ML and learned context."
+    )
     st.caption("A familiar sender or organization is not proof that a message is safe.")
 
 with tabs[1]:
@@ -53,16 +86,17 @@ with tabs[1]:
             client = GmailClient(credentials)
             client.authenticate()
             st.session_state.gmail_client = client
+            st.session_state.oauth_credentials_path = credentials
             st.success("Gmail authorization completed.")
         except Exception as exc:
-            st.error(str(exc))
+            st.error(f"Gmail connection failed: {exc}")
     if right.button("Delete saved Gmail token"):
         GmailClient.delete_saved_token()
         st.session_state.pop("gmail_client", None)
         st.success("Local OAuth token deleted.")
     st.divider()
     limit = st.number_input("Maximum messages to scan", min_value=50, max_value=5000, value=1000, step=50)
-    st.write("The scan uses Gmail messages from the last 90 days and excludes Spam and Trash.")
+    st.write("The scan uses messages from the last 90 days and excludes Spam and Trash.")
     if st.button("Learn from my last 3 months of Gmail", type="primary", use_container_width=True):
         try:
             client = st.session_state.get("gmail_client") or GmailClient(credentials)
@@ -79,10 +113,16 @@ with tabs[1]:
 
 with tabs[2]:
     st.subheader("Analyze an email")
+    if not model_ready:
+        st.error(
+            "The trained ML model is not available. Put the prepared MAEJOR CSV at "
+            "data/meajor/meajor_cleaned_preprocessed.csv and run python preprocess.py."
+        )
     st.markdown("#### Analyze a message from Gmail")
     if st.button("Load latest 30 Gmail messages"):
         try:
-            client = st.session_state.get("gmail_client") or GmailClient("credentials.json")
+            credentials_path = st.session_state.get("oauth_credentials_path", "credentials.json")
+            client = st.session_state.get("gmail_client") or GmailClient(credentials_path)
             client.authenticate()
             st.session_state.gmail_client = client
             st.session_state.gmail_messages = client.fetch_recent_messages(30)
@@ -91,23 +131,30 @@ with tabs[2]:
             st.error(f"Could not load Gmail messages: {exc}")
     gmail_messages = st.session_state.get("gmail_messages", [])
     if gmail_messages:
-        options = {f"{m.get('date','')} | {m.get('sender','')} | {m.get('subject','(no subject)')}": m for m in gmail_messages}
+        options = {
+            f"{m.get('date', '')} | {m.get('sender', '')} | {m.get('subject', '(no subject)')}": m
+            for m in gmail_messages
+        }
         selected_label = st.selectbox("Choose a fetched email", list(options.keys()))
-        if st.button("Analyze selected Gmail message", type="primary"):
+        if st.button("Analyze selected Gmail message", type="primary", disabled=not model_ready):
             selected = options[selected_label]
             try:
                 detector = EmailMLDetector()
-                probability = detector.predict_phishing_probability(selected.get("subject","") + "\\n" + selected.get("body",""))
-                st.session_state.last_analysis = analyze_email(selected.get("subject",""), selected.get("body",""), selected.get("sender",""), profile, probability, selected.get("authentication_results",""))
+                email_text = selected.get("subject", "") + "\n" + selected.get("body", "")
+                probability = detector.predict_phishing_probability(email_text)
+                st.session_state.last_analysis = analyze_email(
+                    selected.get("subject", ""), selected.get("body", ""),
+                    selected.get("sender", ""), profile, probability,
+                    selected.get("authentication_results", "")
+                )
             except Exception as exc:
                 st.error(f"Analysis failed: {exc}")
     st.divider()
     st.markdown("#### Or paste an email")
-
     subject = st.text_input("Subject", key="analysis_subject")
     sender = st.text_input("Sender address", placeholder="sender@example.com", key="analysis_sender")
     body = st.text_area("Email body", height=220, key="analysis_body")
-    if st.button("Analyze email", type="primary"):
+    if st.button("Analyze email", type="primary", disabled=not model_ready):
         if not (subject.strip() or body.strip()):
             st.warning("Enter an email subject or body.")
         else:
@@ -115,7 +162,7 @@ with tabs[2]:
                 detector = EmailMLDetector()
                 probability = detector.predict_phishing_probability(subject + "\n" + body)
                 st.session_state.last_analysis = analyze_email(subject, body, sender, profile, probability)
-            except ModelUnavailableError as exc:
+            except (ModelUnavailableError, ValueError) as exc:
                 st.error(str(exc))
             except Exception as exc:
                 st.error(f"Analysis failed: {exc}")
@@ -166,13 +213,17 @@ with tabs[3]:
 with tabs[4]:
     st.subheader("Setup and privacy")
     st.markdown("""
-**Google OAuth setup**
-1. In Google Cloud Console, create or select a project and enable Gmail API.
+**1. Install and train**
+- Put the prepared MAEJOR CSV at data/meajor/meajor_cleaned_preprocessed.csv.
+- Run pip install -r requirements.txt.
+- Run python preprocess.py. It compares Logistic Regression, calibrated Linear SVM, Complement Naive Bayes and XGBoost, then saves the selected model and metrics.
+
+**2. Google OAuth setup**
+1. In Google Cloud Console, create/select a project and enable Gmail API.
 2. Configure the OAuth consent screen and add your Google account as a test user.
 3. Create an OAuth Client ID of type **Desktop app**.
 4. Download the JSON as credentials.json in the repository root.
-5. Install dependencies and run Streamlit with: streamlit run app.py
-6. Click Connect Gmail and complete Google's consent flow.
+5. Click Connect Gmail and complete Google's consent flow.
 
 **Privacy**
 - Only Gmail read-only OAuth scope is requested.
@@ -181,9 +232,9 @@ with tabs[4]:
 - Use a dedicated test account. Revoke access in Google Account settings when finished.
 
 **Limitations**
-- Context is learned only from evidence in the last 90 days.
+- Learning is limited to the last 90 days and configured message cap.
 - Sender frequency is not authentication or proof of trust.
 - Topic/activity extraction uses explainable phrase matching; optional spaCy enriches organization extraction.
 - Gmail OAuth verification may be required before public distribution.
-- The trained MAEJOR artifacts are not included in Git. Place the dataset at data/meajor/meajor_cleaned_preprocessed.csv and run python preprocess.py.
+- Dataset and trained artifacts are local; training is required before email analysis.
 """)
