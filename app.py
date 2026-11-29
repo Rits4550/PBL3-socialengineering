@@ -79,6 +79,31 @@ with tabs[1]:
 
 with tabs[2]:
     st.subheader("Analyze an email")
+    st.markdown("#### Analyze a message from Gmail")
+    if st.button("Load latest 30 Gmail messages"):
+        try:
+            client = st.session_state.get("gmail_client") or GmailClient("credentials.json")
+            client.authenticate()
+            st.session_state.gmail_client = client
+            st.session_state.gmail_messages = client.fetch_recent_messages(30)
+            st.success(f"Loaded {len(st.session_state.gmail_messages)} messages.")
+        except Exception as exc:
+            st.error(f"Could not load Gmail messages: {exc}")
+    gmail_messages = st.session_state.get("gmail_messages", [])
+    if gmail_messages:
+        options = {f"{m.get('date','')} | {m.get('sender','')} | {m.get('subject','(no subject)')}": m for m in gmail_messages}
+        selected_label = st.selectbox("Choose a fetched email", list(options.keys()))
+        if st.button("Analyze selected Gmail message", type="primary"):
+            selected = options[selected_label]
+            try:
+                detector = EmailMLDetector()
+                probability = detector.predict_phishing_probability(selected.get("subject","") + "\\n" + selected.get("body",""))
+                st.session_state.last_analysis = analyze_email(selected.get("subject",""), selected.get("body",""), selected.get("sender",""), profile, probability, selected.get("authentication_results",""))
+            except Exception as exc:
+                st.error(f"Analysis failed: {exc}")
+    st.divider()
+    st.markdown("#### Or paste an email")
+
     subject = st.text_input("Subject", key="analysis_subject")
     sender = st.text_input("Sender address", placeholder="sender@example.com", key="analysis_sender")
     body = st.text_area("Email body", height=220, key="analysis_body")
