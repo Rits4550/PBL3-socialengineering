@@ -52,3 +52,23 @@ Open the local Streamlit URL, connect Gmail and run the 90-day scan. Spam and Tr
 - A frequent sender is not necessarily trustworthy. Context is a risk signal, not proof of authenticity.
 - This is a research prototype; a low risk score is not a safety guarantee.
 - Original EDA, inspection, source evaluation, preprocessing and LIME scripts are retained.
+
+
+## Improved ML training pipeline
+The updated trainer compares Logistic Regression, Complement Naive Bayes and SGD Logistic Regression. It combines word-level TF-IDF (unigrams/bigrams) with character-level TF-IDF (3–5 character patterns), which can help recognize obfuscated spellings and email-specific word fragments.
+
+Evaluation protocol:
+- If the CSV contains MAEJOR source labels and both TREC6/TREC7 plus TREC5, train/validation on TREC6/TREC7 and keep TREC5 untouched for final testing.
+- Otherwise use stratified train/validation/test splits.
+- Select the model using validation PR-AUC (F1 as tie-break), and select a phishing threshold on validation data only.
+- Report final precision, recall, F1, PR-AUC, ROC-AUC and confusion matrix on the held-out test set.
+- Class 1 is phishing and class 0 is legitimate.
+
+Run:
+```bash
+python preprocess.py
+python -m unittest test_ml_pipeline.py
+```
+Training generates model.joblib, vectorizer.joblib, model_metadata.json and model_comparison_results.csv. Model artifacts and evaluation CSVs are local outputs and are not committed.
+
+Do not claim the model is more accurate until you run it on the actual dataset and inspect the held-out results. Dataset quality, label meaning, duplicate emails and source distribution can materially affect performance.
