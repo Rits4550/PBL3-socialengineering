@@ -1,0 +1,11 @@
+# Core data processing
+pandas
+scipy
+
+# Machine learning and model persistence
+scikit-learn
+xgboost
+joblib
+
+# Model explainability
+lime
