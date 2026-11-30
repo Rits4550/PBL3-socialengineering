@@ -134,13 +134,7 @@ def candidate_models(y_train):
             method="sigmoid", cv=3
         ),
         "Complement Naive Bayes": ComplementNB(alpha=0.5),
-        "XGBoost Classifier": XGBClassifier(
-            objective="binary:logistic", eval_metric="logloss",
-            n_estimators=350, max_depth=6, learning_rate=0.08,
-            subsample=0.9, colsample_bytree=0.8, min_child_weight=2,
-            reg_lambda=1.0, scale_pos_weight=negatives / max(positives, 1),
-            tree_method="hist", n_jobs=-1, random_state=RANDOM_STATE,
-        ),
+        
     }
 
 def phishing_probabilities(model, matrix):
