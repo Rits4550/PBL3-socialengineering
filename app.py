@@ -70,7 +70,7 @@ with tabs[0]:
         st.warning("Train the ML classifier before analyzing emails. See Privacy & Setup.")
     st.markdown(
         "**Workflow**\n"
-        "1. Train and compare Logistic Regression, SVM, Naive Bayes and XGBoost.\n"
+        "1. Train and compare Logistic Regression, SVM and Naive Bayes.\n"
         "2. Authorize read-only Gmail access.\n"
         "3. Learn sender, organization, topic and activity patterns from the last 90 days.\n"
         "4. Analyze fetched or pasted emails using ML and learned context."
@@ -216,7 +216,7 @@ with tabs[4]:
 **1. Install and train**
 - Put the prepared MAEJOR CSV at data/meajor/meajor_cleaned_preprocessed.csv.
 - Run pip install -r requirements.txt.
-- Run python preprocess.py. It compares Logistic Regression, calibrated Linear SVM, Complement Naive Bayes and XGBoost, then saves the selected model and metrics.
+- Run python preprocess.py. It compares Logistic Regression, calibrated Linear SVM and Complement Naive Bayes, then saves the selected model and metrics.
 
 **2. Google OAuth setup**
 1. In Google Cloud Console, create/select a project and enable Gmail API.
