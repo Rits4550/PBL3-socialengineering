@@ -7,7 +7,7 @@ Local-first research prototype combining a text classifier with context learned 
 - Learns from the last 90 days, with a configurable message cap.
 - Local processing; derived context is stored in data/user_context.json.
 - Streamlit UI for Gmail connection, learning, profile inspection and email analysis.
-- Compares Logistic Regression, calibrated Linear SVM, Complement Naive Bayes and XGBoost.
+- Compares Logistic Regression, calibrated Linear SVM and Complement Naive Bayes.
 - Selects by validation PR-AUC (phishing F1 as tie-break); held-out test is used only for final reporting.
 
 ## Install
@@ -38,7 +38,7 @@ Run:
 
     python preprocess.py
 
-The trainer builds word and character TF-IDF features, compares all four classifiers, tunes the threshold on validation data, selects by validation PR-AUC with F1 tie-break, refits on train+validation and reports final held-out test metrics.
+The trainer builds word and character TF-IDF features, compares all three classifiers, tunes the threshold on validation data, selects by validation PR-AUC with F1 tie-break, refits on train+validation and reports final held-out test metrics.
 
 Generated local files: model.joblib, vectorizer.joblib, model_metadata.json, model_comparison_results.csv. These artifacts are required by the Streamlit analysis feature and are not committed to Git.
 
