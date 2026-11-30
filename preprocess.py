@@ -1,4 +1,4 @@
-"""Train and compare four binary phishing text classifiers."""
+"""Train and compare three binary phishing text classifiers."""
 import json
 import time
 from pathlib import Path
@@ -19,7 +19,6 @@ from sklearn.metrics import (
     confusion_matrix, f1_score, precision_recall_curve, precision_score,
     recall_score, roc_auc_score,
 )
-from xgboost import XGBClassifier
 
 ROOT = Path(__file__).resolve().parent
 DATA_PATH = ROOT / "data" / "meajor" / "meajor_cleaned_preprocessed.csv"
@@ -124,8 +123,6 @@ def build_vectorizer():
 
 
 def candidate_models(y_train):
-    negatives = int((y_train == 0).sum())
-    positives = int((y_train == 1).sum())
     return {
         "Logistic Regression": LogisticRegression(
             C=2.0, max_iter=2000, class_weight="balanced",
@@ -163,6 +160,8 @@ def select_threshold(y_true, probabilities):
 
 
 def metric_pack(y_true, probabilities, threshold):
+    probabilities = np.asarray(probabilities, dtype=float)
+    y_true = np.asarray(y_true, dtype=int)
     predicted = (probabilities >= threshold).astype(int)
     return {
         "threshold": round(float(threshold), 4),
