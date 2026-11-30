@@ -19,7 +19,7 @@ from sklearn.metrics import (
     confusion_matrix, f1_score, precision_recall_curve, precision_score,
     recall_score, roc_auc_score,
 )
-from xgboost import XGBClassifier
+
 
 ROOT = Path(__file__).resolve().parent
 DATA_PATH = ROOT / "data" / "meajor" / "meajor_cleaned_preprocessed.csv"
@@ -136,13 +136,7 @@ def candidate_models(y_train):
             method="sigmoid", cv=3
         ),
         "Complement Naive Bayes": ComplementNB(alpha=0.5),
-        "XGBoost Classifier": XGBClassifier(
-            objective="binary:logistic", eval_metric="logloss",
-            n_estimators=350, max_depth=6, learning_rate=0.08,
-            subsample=0.9, colsample_bytree=0.8, min_child_weight=2,
-            reg_lambda=1.0, scale_pos_weight=negatives / max(positives, 1),
-            tree_method="hist", n_jobs=-1, random_state=RANDOM_STATE,
-        ),
+        
     }
 
 
@@ -162,18 +156,38 @@ def select_threshold(y_true, probabilities):
     return float(np.clip(thresholds[int(np.argmax(f1))], 0.05, 0.95))
 
 
+
 def metric_pack(y_true, probabilities, threshold):
+    # Convert inputs into NumPy arrays
+    y_true = np.asarray(y_true, dtype=int)
+    probabilities = np.asarray(probabilities, dtype=float)
+
+    # Apply classification threshold
     predicted = (probabilities >= threshold).astype(int)
+
     return {
         "threshold": round(float(threshold), 4),
         "accuracy": round(float(accuracy_score(y_true, predicted)), 4),
-        "precision_phishing": round(float(precision_score(y_true, predicted, zero_division=0)), 4),
-        "recall_phishing": round(float(recall_score(y_true, predicted, zero_division=0)), 4),
-        "f1_phishing": round(float(f1_score(y_true, predicted, zero_division=0)), 4),
-        "pr_auc": round(float(average_precision_score(y_true, probabilities)), 4),
-        "roc_auc": round(float(roc_auc_score(y_true, probabilities)), 4),
-        "confusion_matrix": confusion_matrix(y_true, predicted, labels=[0, 1]).tolist(),
+        "precision_phishing": round(
+            float(precision_score(y_true, predicted, zero_division=0)), 4
+        ),
+        "recall_phishing": round(
+            float(recall_score(y_true, predicted, zero_division=0)), 4
+        ),
+        "f1_phishing": round(
+            float(f1_score(y_true, predicted, zero_division=0)), 4
+        ),
+        "pr_auc": round(
+            float(average_precision_score(y_true, probabilities)), 4
+        ),
+        "roc_auc": round(
+            float(roc_auc_score(y_true, probabilities)), 4
+        ),
+        "confusion_matrix": confusion_matrix(
+            y_true, predicted, labels=[0, 1]
+        ).tolist(),
     }
+
 
 
 def main():
